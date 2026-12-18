@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -146,6 +147,7 @@ func downloadDir(t *testing.T, corrupt string) string {
 		"50-spoloh-timedate.rules":       "polkit.addRule(function(){});\n",
 		"spoloh-update.service":          "[Unit]\n",
 		"50-spoloh-update.rules":         "polkit.addRule(function(){});\n",
+		"spoloh-watchdog.conf":           "[Manager]\n",
 	}
 	var sums strings.Builder
 	for name, body := range files {
@@ -187,6 +189,10 @@ func TestInstallerPlacesEveryFileAndStartsTheUnit(t *testing.T) {
 		// own dashboard is one somebody has to find an SSH session for.
 		"etc/systemd/system/spoloh-update.service",
 		"etc/polkit-1/rules.d/50-spoloh-update.rules",
+		// The board's hardware watchdog: a kernel that hangs (out of memory
+		// on a 512 MB board, a bad driver) reboots on its own instead of
+		// sitting silent until someone walks up and pulls the plug.
+		"etc/systemd/system.conf.d/50-spoloh-watchdog.conf",
 	} {
 		if !strings.Contains(report, want) {
 			t.Errorf("%s was not installed\n%s", want, report)
@@ -202,6 +208,9 @@ func TestInstallerPlacesEveryFileAndStartsTheUnit(t *testing.T) {
 		// would then report itself up to date forever while running the old
 		// code. restart is what makes a re-install actually take effect.
 		"systemctl restart spoloh",
+		// PID 1 reads RuntimeWatchdogSec only at start; without a re-exec
+		// the watchdog stays off until the next reboot.
+		"systemctl daemon-reexec",
 		"hostnamectl set-hostname spoloh",
 		// avahi is already publishing raspberrypi.local on a stock image
 		// and is not reliably notified of a hostname change, so without
@@ -1022,5 +1031,57 @@ func TestTheUpdatePolkitRuleAndTheDashboardAgreeOnTheUnitName(t *testing.T) {
 	}
 	if !bytes.Contains(script, []byte("/etc/systemd/system/"+unit)) {
 		t.Errorf("install.sh does not place %s where systemd will find it", unit)
+	}
+}
+
+// The Raspberry Pi watchdog (bcm2835_wdt) cannot count past about 15 seconds.
+// systemd asks for RuntimeWatchdogSec; a value the driver refuses leaves the
+// watchdog unarmed with only a log line, so a hung board stays hung.
+func TestTheWatchdogDropInArmsAWatchdogTheBoardCanHold(t *testing.T) {
+	body, err := os.ReadFile("spoloh-watchdog.conf")
+	if err != nil {
+		t.Fatalf("read spoloh-watchdog.conf: %v", err)
+	}
+	text := string(body)
+	if !regexp.MustCompile(`(?m)^\[Manager\]\s*$`).MatchString(text) {
+		t.Fatalf("spoloh-watchdog.conf has no [Manager] section; systemd ignores the settings\n%s", text)
+	}
+	// Both keys go through the same WDIOC_SETTIMEOUT: one the driver refuses
+	// leaves that watchdog unarmed, the reboot one exactly when it is needed.
+	for _, key := range []string{"RuntimeWatchdogSec", "RebootWatchdogSec"} {
+		m := regexp.MustCompile(`(?m)^` + key + `=(\d+)(s|min)?\s*$`).FindStringSubmatch(text)
+		if m == nil {
+			t.Errorf("spoloh-watchdog.conf sets no %s; that watchdog stays off\n%s", key, text)
+			continue
+		}
+		n, _ := strconv.Atoi(m[1])
+		if m[2] == "min" {
+			n *= 60
+		}
+		if n < 5 || n > 15 {
+			t.Errorf("%s=%s%s: the bcm2835 watchdog holds at most 15 s, and under 5 s a busy board could reset itself", key, m[1], m[2])
+		}
+	}
+}
+
+// daemon-reexec only arms the watchdog; it must not be able to stop the
+// install before the daemon itself is enabled and restarted. A failing
+// re-exec leaves the watchdog for the next reboot and the install finished.
+func TestTheWatchdogReexecComesAfterTheDaemonIsRunningAndCannotAbortTheInstall(t *testing.T) {
+	script, err := os.ReadFile("install.sh")
+	if err != nil {
+		t.Fatalf("read install.sh: %v", err)
+	}
+	text := string(script)
+	restart := strings.Index(text, "\n  systemctl restart spoloh\n")
+	reexec := regexp.MustCompile(`\n  systemctl daemon-reexec \|\| `).FindStringIndex(text)
+	if restart < 0 {
+		t.Fatal("install.sh no longer restarts spoloh")
+	}
+	if reexec == nil {
+		t.Fatal("install.sh runs `systemctl daemon-reexec` without `|| ...`; under set -e a failed re-exec aborts the install")
+	}
+	if reexec[0] < restart {
+		t.Error("daemon-reexec comes before `systemctl restart spoloh`; a failure there would leave the new daemon not running")
 	}
 }

@@ -60,7 +60,7 @@ main() {
   trap 'exit 143' TERM
   cd "$TMP"
 
-  FILES="spoloh-$ARCH spoloh.service spoloh.sysusers spoloh.tmpfiles 50-spoloh-networkmanager.rules spoloh-timesync.service 50-spoloh-timedate.rules spoloh-update.service 50-spoloh-update.rules"
+  FILES="spoloh-$ARCH spoloh.service spoloh.sysusers spoloh.tmpfiles 50-spoloh-networkmanager.rules spoloh-timesync.service 50-spoloh-timedate.rules spoloh-update.service 50-spoloh-update.rules spoloh-watchdog.conf"
 
   for f in $FILES SHA256SUMS; do
     say "downloading $f"
@@ -116,6 +116,10 @@ main() {
   # nothing updates a device on its own, someone presses the button.
   install -D -m 0644 spoloh-update.service         "$PREFIX/etc/systemd/system/spoloh-update.service"
   install -D -m 0644 50-spoloh-update.rules        "$PREFIX/etc/polkit-1/rules.d/50-spoloh-update.rules"
+  # The hardware watchdog: a hung board resets itself instead of staying
+  # silent until someone pulls the plug. PID 1 reads it only when it starts,
+  # hence the daemon-reexec at the end of step 8.
+  install -D -m 0644 spoloh-watchdog.conf          "$PREFIX/etc/systemd/system.conf.d/50-spoloh-watchdog.conf"
 
   # 6. The user and the directories. Without systemd-tmpfiles --create the
   #    unit's ReadWritePaths=-/etc/spoloh silently skips its write exception and
@@ -192,6 +196,10 @@ main() {
   systemctl daemon-reload
   systemctl enable spoloh
   systemctl restart spoloh
+  # PID 1 reads RuntimeWatchdogSec only when it starts. Last and non-fatal:
+  # the watchdog is hardening, and a failed re-exec must not undo an install
+  # whose daemon is already running - the next reboot arms it anyway.
+  systemctl daemon-reexec || say "warning: the hardware watchdog takes effect after the next reboot"
 
   # 9. The access point password. The daemon generates it on first start, so it
   #    is read back rather than generated here: a second implementation of the

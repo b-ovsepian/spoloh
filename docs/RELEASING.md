@@ -22,7 +22,12 @@ spoloh.service  spoloh.sysusers  spoloh.tmpfiles
 50-spoloh-networkmanager.rules
 spoloh-timesync.service  50-spoloh-timedate.rules
 spoloh-update.service    50-spoloh-update.rules
+spoloh-watchdog.conf
 ```
+
+`spoloh update` replaces only the binary. A deployment file added in a release
+(such as `spoloh-watchdog.conf`) reaches devices installed earlier only when
+install.sh is run again — say so in that release's notes.
 
 On top of that a release carries all three binaries (`spoloh-linux-armv6`,
 `spoloh-linux-armv7`, `spoloh-linux-arm64`) so any board can install from
